@@ -14,10 +14,13 @@
 from oslo_log import log as logging
 from oslo_utils.strutils import bool_from_string
 
+from designate.common import constants
+import designate.conf
 from designate import exceptions
 from designate.objects import PoolList
 from designate.scheduler.filters import base
 
+CONF = designate.conf.CONF
 LOG = logging.getLogger(__name__)
 
 
@@ -72,6 +75,12 @@ class AttributeFilter(base.Filter):
             # fine, we should just continue.
             pool_attributes.pop('pool_id', None)
 
+            # The router of a private zone says who can resolve it, and not
+            # which pool it is for.
+            ignored = set()
+            if pool.id in CONF['service:central'].private_pool_ids:
+                ignored = {constants.ROUTER_ATTRIBUTE}
+
             if not pool_attributes:
                 # If we did not send any attribute to filter on, we should
                 # not filter the pools based on an empty set, as this will
@@ -80,7 +89,7 @@ class AttributeFilter(base.Filter):
 
             # Check if the keys requested exist in this pool
             if not {key for key in pool_attributes.keys()}.issuperset(
-                    zone_attributes):
+                    zone_attributes.keys() - ignored):
                 LOG.debug(
                     '%(pool)s did not match list of requested attribute '
                     'keys - removing from list. Requested: %(r_key)s. Pool:'
@@ -94,7 +103,7 @@ class AttributeFilter(base.Filter):
                 # Missing required keys - remove from the list
                 return False
 
-            for key in zone_attributes.keys():
+            for key in zone_attributes.keys() - ignored:
                 LOG.debug('Checking value of %s for %s', key, pool)
 
                 pool_attr = bool_from_string(pool_attributes[key],

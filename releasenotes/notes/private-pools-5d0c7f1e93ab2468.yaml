@@ -1,0 +1,21 @@
+---
+features:
+  - |
+    Pools listed in ``[service:central] private_pool_ids`` are private: their
+    zones are only resolved in the networks of the project that owns them. A
+    zone name has to be unique in a project there, and not overall. With the
+    zone attribute ``router_id`` a zone is only resolved behind that router of
+    the project, and two routers can have zones with one name. A name is
+    refused if some network would see two zones with it. The scope of a zone
+    cannot change, and private zones can neither be transferred nor moved to
+    another pool. Public zones are checked as before, and not against private
+    ones. The option is empty by default. A pool must have no zones when it is
+    added to the option or removed from it.
+  - |
+    A backend can tell the serial of a zone itself, by setting
+    ``tells_serial`` and implementing ``get_serial(context, zone)``. The worker
+    then asks the targets of the pool instead of its nameservers.
+upgrade:
+  - |
+    The new column ``scope`` of the table ``zones`` needs
+    ``designate-manage database sync``.

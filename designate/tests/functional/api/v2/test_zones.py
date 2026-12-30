@@ -17,10 +17,12 @@ from unittest import mock
 from unittest.mock import patch
 
 import oslo_messaging as messaging
+from oslo_utils import uuidutils
 
 from designate.central import service as central_service
 import designate.conf
 from designate import exceptions
+from designate.network_api import fake as fake_network_api
 from designate import objects
 from designate.tests.functional.api import v2
 from designate.worker import rpcapi as worker_api
@@ -939,3 +941,31 @@ class ApiV2ZonesTest(v2.ApiV2TestCase):
         self._assert_exception(
             'bad_request', 400, self.client.get, invalid_url,
             headers={'X-Test-Role': 'member'})
+
+    def test_private_zone_with_router(self):
+        pool_id = self.storage.find_pools(self.admin_context)[0].id
+        self.config(private_pool_ids=[pool_id], group='service:central')
+        self.config(scheduler_filters=['attribute'], group='service:central')
+        self.addCleanup(fake_network_api.ROUTERS.clear)
+        routers = [uuidutils.generate_uuid() for _ in range(2)]
+        for router in routers:
+            fake_network_api.ROUTERS[router] = self.admin_context.project_id
+        headers = {'X-Test-Role': 'member',
+                   'X-Test-Tenant-ID': self.admin_context.project_id}
+        fixture = self.get_zone_fixture(fixture=0)
+        zones = []
+        for router in routers:
+            fixture['attributes'] = {'router_id': router}
+            zones.append(self.client.post_json(
+                '/zones/', fixture, headers=headers).json)
+            self.assertEqual({'router_id': router}, zones[-1]['attributes'])
+
+        response = self.client.post_json(
+            '/zones/', fixture, headers=headers, status=409).json
+        self.assertIn(zones[1]['id'], response['message'])
+        self.client.patch_json(
+            '/zones/%s' % zones[1]['id'],
+            {'attributes': {'router_id': routers[0]}},
+            headers=headers, status=400)
+        self.assertEqual({'router_id': routers[1]}, self.client.get(
+            '/zones/%s' % zones[1]['id'], headers=headers).json['attributes'])

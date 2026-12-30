@@ -46,6 +46,14 @@ CENTRAL_OPTS = [
         'scheduler_filters',
         default=['default_pool'],
         help='Enabled Pool Scheduling filters'),
+    cfg.ListOpt(
+        'private_pool_ids',
+        default=[],
+        help='IDs of pools whose zones are only resolved in the networks of '
+             'their own project, such as those of the Parallax backend. '
+             'Zones in them have to be unique in a project, or for one router '
+             'of it if they have a router_id attribute, and not overall. The '
+             'nameservers of these pools must never answer anybody else.'),
 ]
 
 

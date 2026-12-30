@@ -116,3 +116,21 @@ class NeutronNetworkAPI(base.NetworkAPI):
             )
             raise
         return
+
+    def get_router(self, context, router_id):
+        endpoints = self._endpoints(
+            service_catalog=context.service_catalog,
+            service_type='network',
+            endpoint_type=CONF['network_api:neutron'].endpoint_type,
+            config_section='network_api:neutron'
+        )
+        for endpoint, _region in endpoints:
+            client = get_client(context, endpoint=endpoint)
+            try:
+                router = client.network.get_router(router_id)
+            except sdk_exceptions.NotFoundException:
+                continue
+            except Exception as e:
+                raise exceptions.NeutronCommunicationFailure(e)
+            return {'id': router['id'], 'project_id': router['project_id']}
+        return None

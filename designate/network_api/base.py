@@ -126,6 +126,13 @@ class NetworkAPI(DriverPlugin):
         """
         raise NotImplementedError
 
+    def get_router(self, context, router_id):
+        """
+        Get a router the context can see: a dict with id and project_id, or
+        None if there is no such router.
+        """
+        raise NotImplementedError
+
     @staticmethod
     def address_zone(address):
         """

@@ -27,6 +27,7 @@ from dns import zone as dnszone
 from oslo_log import log as logging
 import oslo_messaging as messaging
 from oslo_utils import timeutils
+from oslo_utils import uuidutils
 
 from designate.common import constants
 from designate.common.decorators import lock
@@ -290,7 +291,7 @@ class Service(service.RPCService):
 
         return False
 
-    def _is_subzone(self, context, zone_name, pool_id):
+    def _is_subzone(self, context, zone_name, pool_id, scope=''):
         """
         Ensures the provided zone_name is the subzone
         of an existing zone (checks across all tenants)
@@ -301,6 +302,8 @@ class Service(service.RPCService):
         labels = zone_name.split(".")
 
         criterion = {"pool_id": pool_id}
+        if scope:
+            criterion["scope"] = scope
 
         i = 1
 
@@ -317,7 +320,7 @@ class Service(service.RPCService):
 
         return False
 
-    def _is_superzone(self, context, zone_name, pool_id):
+    def _is_superzone(self, context, zone_name, pool_id, scope=''):
         """
         Ensures the provided zone_name is the parent zone
         of an existing subzone (checks across all tenants)
@@ -328,9 +331,87 @@ class Service(service.RPCService):
         search_term = "%%.%(name)s" % {"name": zone_name}
 
         criterion = {'name': search_term, "pool_id": pool_id}
+        if scope:
+            criterion["scope"] = scope
         subzones = self.storage.find_zones(context, criterion)
 
         return subzones
+
+    @staticmethod
+    def _private_pool_ids():
+        return CONF['service:central'].private_pool_ids
+
+    @staticmethod
+    def _zone_attributes(zone):
+        try:
+            return zone.attributes.to_dict() if zone.attributes else {}
+        except exceptions.RelationNotLoaded:
+            return {}
+
+    def _zone_router(self, zone):
+        return self._zone_attributes(zone).get(constants.ROUTER_ATTRIBUTE)
+
+    def _zone_scope(self, zone):
+        """
+        The networks that resolve a zone in a private pool: those behind a
+        router, or all of a project. Empty for other zones.
+        """
+        if zone.pool_id not in self._private_pool_ids():
+            return ''
+        return self._zone_router(zone) or zone.tenant_id
+
+    def _check_private_zone(self, context, zone):
+        """
+        Ensures that a zone got into the kind of pool that was asked for, and
+        that its router is one of its own project.
+        """
+        private = zone.pool_id in self._private_pool_ids()
+        attributes = self._zone_attributes(zone)
+        visibility = attributes.get('visibility')
+        if visibility and (visibility == 'private') != private:
+            raise exceptions.BadRequest(
+                'No pool for zones with visibility %s' % visibility)
+
+        # mdns looks for the zone of a NOTIFY by its name in all pools, so a
+        # private secondary zone would get those meant for another.
+        if private and zone.type != constants.ZONE_PRIMARY:
+            raise exceptions.BadRequest('A private zone has to be PRIMARY')
+
+        router_id = attributes.get(constants.ROUTER_ATTRIBUTE)
+        if router_id is None:
+            return
+        if not private:
+            raise exceptions.BadRequest('Only a private zone can have a %s' %
+                                        constants.ROUTER_ATTRIBUTE)
+        router = None
+        if uuidutils.is_uuid_like(router_id):
+            router = self.network_api.get_router(context, router_id)
+        if (router is None or router['id'] != router_id or
+                router['project_id'] != zone.tenant_id):
+            raise exceptions.BadRequest(
+                'The project of the zone has no router %s' % router_id)
+
+    def _check_private_zone_conflicts(self, context, zone):
+        """
+        Ensures that no network would see two zones with this name. Those of
+        other projects, and of other routers of the project, are never seen by
+        the same networks. A zone without a router is seen behind all of them.
+        """
+        context = context.elevated(all_tenants=True)
+        router_id = self._zone_router(zone)
+        for existing in self.storage.find_zones(context, {
+                'name': zone.name, 'tenant_id': zone.tenant_id,
+                'pool_id': self._private_pool_ids()}):
+            other = self._zone_router(existing)
+            if router_id is None or other is None or router_id == other:
+                raise exceptions.DuplicateZone(
+                    'Zone %s already exists as %s, for %s of the project' % (
+                        zone.name, existing.id,
+                        'router %s' % other if other else 'all routers'))
+
+    def _refuse_private_zone(self, zone, action):
+        if zone.pool_id in self._private_pool_ids():
+            raise exceptions.BadRequest('A private zone cannot be %s' % action)
 
     def _check_zone_ownership_conflicts(self, context, zone):
         """
@@ -340,12 +421,21 @@ class Service(service.RPCService):
         tenant may still own the same or an overlapping zone name
         across multiple pools (e.g. split-horizon deployments); only
         cross-tenant collisions are rejected here.
+
+        Zones in private pools are resolved by nobody else, so they are not
+        looked at.
         """
         context = context.elevated(all_tenants=True)
+        private_pool_ids = self._private_pool_ids()
+
+        def find_zones(name):
+            return [z for z in self.storage.find_zones(context, {'name': name})
+                    if z.pool_id not in private_pool_ids]
+
         labels = zone.name.split('.')
 
         # Exact-name duplicate owned by another tenant, in any pool.
-        for existing in self.storage.find_zones(context, {'name': zone.name}):
+        for existing in find_zones(zone.name):
             if existing.tenant_id != zone.tenant_id:
                 raise exceptions.DuplicateZone(
                     'Zone already exists, owned by a different tenant')
@@ -355,7 +445,7 @@ class Service(service.RPCService):
         # match, same as _is_subzone.
         for i in range(1, len(labels)):
             name = '.'.join(labels[i:])
-            ancestors = self.storage.find_zones(context, {'name': name})
+            ancestors = find_zones(name)
             if not ancestors:
                 continue
             for ancestor in ancestors:
@@ -368,8 +458,7 @@ class Service(service.RPCService):
         # This zone would be a superzone of a zone owned by another
         # tenant, in any pool.
         search_term = "%%.%(name)s" % {"name": zone.name}
-        for subzone in self.storage.find_zones(
-                context, {'name': search_term}):
+        for subzone in find_zones(search_term):
             if subzone.tenant_id != zone.tenant_id:
                 raise exceptions.IllegalParentZone(
                     'Unable to create zone because another tenant owns '
@@ -874,17 +963,27 @@ class Service(service.RPCService):
         self._is_valid_ttl(context, zone.ttl)
 
         # Ensure this zone name does not collide with another tenant's
-        # zone, regardless of which pool either zone lives in
-        self._check_zone_ownership_conflicts(context, zone)
+        # zone, regardless of which pool either zone lives in. With private
+        # pools it depends on the pool what a collision is.
+        if not self._private_pool_ids():
+            self._check_zone_ownership_conflicts(context, zone)
 
         # Get a pool id
         zone.pool_id = self.scheduler.schedule_zone(context, zone)
+
+        scope = self._zone_scope(zone)
+        if self._private_pool_ids():
+            self._check_private_zone(context, zone)
+            if scope:
+                self._check_private_zone_conflicts(context, zone)
+            else:
+                self._check_zone_ownership_conflicts(context, zone)
 
         self._validate_pool_tsig_key(context, zone.pool_id)
 
         # Handle sub-zones appropriately
         parent_zone = self._is_subzone(
-            context, zone.name, zone.pool_id)
+            context, zone.name, zone.pool_id, scope)
         if parent_zone:
             if parent_zone.tenant_id == zone.tenant_id:
                 # Record the Parent Zone ID
@@ -895,7 +994,7 @@ class Service(service.RPCService):
                                                   'tenants zone')
 
         # Handle super-zones appropriately
-        subzones = self._is_superzone(context, zone.name, zone.pool_id)
+        subzones = self._is_superzone(context, zone.name, zone.pool_id, scope)
         msg = ('Unable to create zone because another tenant owns a subzone '
                'of the zone')
         if subzones:
@@ -954,7 +1053,11 @@ class Service(service.RPCService):
         zone.action = 'CREATE'
         zone.status = 'PENDING'
 
-        zone = self.storage.create_zone(context, zone)
+        scope = self._zone_scope(zone)
+        if scope:
+            zone = self.storage.create_zone(context, zone, scope=scope)
+        else:
+            zone = self.storage.create_zone(context, zone)
         pool_ns_records = self.get_zone_ns_records(context, zone['id'])
 
         # Create the SOA and NS recordsets for the new zone.  The SOA
@@ -1079,6 +1182,15 @@ class Service(service.RPCService):
 
         if 'name' in changes:
             raise exceptions.BadRequest('Renaming a zone is not allowed')
+
+        if 'attributes' in changes and self._private_pool_ids():
+            # The object has no old values of its attributes.
+            router_id = self._zone_router(self.storage.get_zone(
+                context.elevated(all_tenants=True), zone.id))
+            if self._zone_router(zone) != router_id:
+                raise exceptions.BadRequest(
+                    'Changing the %s of a zone is not allowed' %
+                    constants.ROUTER_ATTRIBUTE)
 
         # Ensure TTL is above the minimum
         ttl = changes.get('ttl')
@@ -1431,6 +1543,7 @@ class Service(service.RPCService):
         self._enforce_catalog_zone_policy(context, zone)
 
         orig_pool_id = zone.pool_id
+        self._refuse_private_zone(zone, 'moved')
 
         if target_pool_id is None:
             target_pool_id = self.scheduler.schedule_zone(context, zone)
@@ -1438,6 +1551,10 @@ class Service(service.RPCService):
                 raise exceptions.BadRequest('No valid pool selected')
             # Update the orignal zone with new pool_id
             zone.pool_id = target_pool_id
+
+        if target_pool_id in self._private_pool_ids():
+            raise exceptions.BadRequest(
+                'A zone cannot be moved to a private pool')
 
         # Need elevated context to get the pool
         elevated_context = context.elevated(all_tenants=True)
@@ -2675,6 +2792,7 @@ class Service(service.RPCService):
         zone = self.get_zone(context, zone_transfer_request.zone_id)
 
         self._enforce_catalog_zone_policy(context, zone)
+        self._refuse_private_zone(zone, 'transferred')
 
         # Don't allow transfers for zones that are being deleted
         if zone.action == 'DELETE':
@@ -2810,6 +2928,7 @@ class Service(service.RPCService):
             zone = self.storage.get_zone(
                 elevated_context,
                 zone_transfer_request.zone_id)
+            self._refuse_private_zone(zone, 'transferred')
 
             # Don't allow transfers for zones that are being deleted
             if zone.action == 'DELETE':

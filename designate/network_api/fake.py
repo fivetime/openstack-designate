@@ -24,6 +24,7 @@ from designate.network_api import base
 LOG = logging.getLogger(__name__)
 POOL = {uuidutils.generate_uuid(): '192.0.2.%s' % i for i in range(1, 254)}
 ALLOCATIONS = {}
+ROUTERS = {}  # router ID to project ID
 
 
 def _format_floatingip(id_, address):
@@ -82,3 +83,10 @@ class FakeNetworkAPI(base.NetworkAPI):
             'Returning %i FloatingIPs: %s', len(formatted), formatted
         )
         return formatted
+
+    def get_router(self, context, router_id):
+        # MySQL compares without case, and so does Neutron.
+        router_id = router_id.lower()
+        if router_id not in ROUTERS:
+            return None
+        return {'id': router_id, 'project_id': ROUTERS[router_id]}

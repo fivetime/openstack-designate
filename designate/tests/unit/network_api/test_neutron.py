@@ -159,3 +159,39 @@ class NeutronNetworkAPITest(oslotest.base.BaseTestCase):
             exceptions.NeutronCommunicationFailure,
             self.api.list_floatingips, self.context
         )
+
+    @mock.patch.object(neutron, 'get_client')
+    def test_get_router(self, get_client):
+        get_router = get_client.return_value.network.get_router
+        get_router.return_value = {'id': 'r1', 'project_id': 'p1'}
+        self.assertEqual({'id': 'r1', 'project_id': 'p1'},
+                         self.api.get_router(self.context, 'r1'))
+        get_client.assert_called_once_with(
+            self.context, endpoint='http://192.0.2.5:9696')
+        get_router.assert_called_once_with('r1')
+
+    @mock.patch.object(neutron, 'get_client')
+    def test_get_router_in_second_region(self, get_client):
+        CONF.set_override(
+            'endpoints', ['One|http://192.0.2.5:9696',
+                          'Two|http://192.0.2.6:9696'],
+            'network_api:neutron')
+        get_client.return_value.network.get_router.side_effect = [
+            sdk_exceptions.NotFoundException(),
+            {'id': 'r1', 'project_id': 'p1'}]
+        self.assertEqual('p1', self.api.get_router(
+            self.context, 'r1')['project_id'])
+
+    @mock.patch.object(neutron, 'get_client')
+    def test_get_router_not_found(self, get_client):
+        get_client.return_value.network.get_router.side_effect = (
+            sdk_exceptions.NotFoundException())
+        self.assertIsNone(self.api.get_router(self.context, 'r1'))
+
+    @mock.patch.object(neutron, 'get_client')
+    def test_get_router_neutron_down(self, get_client):
+        # Not the same as a router that does not exist.
+        get_client.return_value.network.get_router.side_effect = (
+            sdk_exceptions.HttpException())
+        self.assertRaises(exceptions.NeutronCommunicationFailure,
+                          self.api.get_router, self.context, 'r1')

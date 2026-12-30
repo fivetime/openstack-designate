@@ -24,6 +24,9 @@ EXPERIMENTAL = 'EXPERIMENTAL'
 RBAC_PROJECT_ID = 'project_id'
 RBAC_TARGET_PROJECT_ID = 'target_project_id'
 
+# The attribute that limits a zone in a private pool to one router
+ROUTER_ATTRIBUTE = 'router_id'
+
 # Statuses
 ACTIVE = 'ACTIVE'
 ERROR = 'ERROR'
