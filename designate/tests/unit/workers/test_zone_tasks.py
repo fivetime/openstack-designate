@@ -661,7 +661,7 @@ class TestZonePollerPolling(oslotest.base.BaseTestCase):
         ns1.tsigkey_id = None
         ns2 = mock.Mock(id='e2bed4dc-9d01-11e4-89d3-123b93f75cb2')
         ns2.tsigkey_id = None
-        self.pool = mock.Mock(nameservers=[ns1, ns2])
+        self.pool = mock.Mock(nameservers=[ns1, ns2], targets=[])
         self.threshold_percentage = 80
 
         self.poller = zone.ZonePoller(
@@ -686,6 +686,33 @@ class TestZonePollerPolling(oslotest.base.BaseTestCase):
         self.assertEqual(2, result.positives)
         self.assertEqual(0, result.no_zones)
         self.assertEqual([10, 10], result.results)
+
+    def test_do_poll_asks_backends_that_tell_the_serial(self):
+        self.pool.targets = [
+            mock.Mock(backend=mock.Mock(tells_serial=True))
+            for _ in range(3)]
+        serials = (12, exceptions.Backend('down'), 9)
+        for target, serial in zip(self.pool.targets, serials):
+            target.backend.get_serial.side_effect = [serial]
+        self.poller._max_retries = 1
+        self.poller._retry_interval = 0
+        with mock.patch.object(zone.dnsutils, 'get_serial') as by_name:
+            result = self.poller._do_poll()
+        by_name.assert_not_called()
+        self.assertEqual([12, None, 9], result.results)
+        self.assertEqual(1, result.positives)
+        for target in self.pool.targets:
+            target.backend.get_serial.assert_called_once_with(
+                self.context, self.zone)
+
+    @mock.patch.object(zone, 'PollForZone')
+    def test_do_poll_asks_nameservers_if_one_backend_cannot(self, poll):
+        poll.return_value = mock.Mock(return_value=10)
+        self.pool.targets = [
+            mock.Mock(backend=mock.Mock(tells_serial=x)) for x in (1, False)]
+        self.assertEqual([10, 10], self.poller._do_poll().results)
+        self.pool.targets = []
+        self.assertEqual([10, 10], self.poller._do_poll().results)
 
     @mock.patch.object(zone, 'time', mock.Mock())
     def test_do_poll_with_retry(self):

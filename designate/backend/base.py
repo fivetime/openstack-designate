@@ -33,6 +33,12 @@ class Backend(DriverPlugin):
 
     __backend_status__ = 'untested'
 
+    # Set by backends that have get_serial(context, zone), which returns the
+    # serial the target answers with for this very zone, 0 if it has no such
+    # zone. If all targets of a pool have it they are asked instead of the
+    # nameservers, which cannot tell zones with one name apart.
+    tells_serial = False
+
     def __init__(self, target):
         super().__init__()
 

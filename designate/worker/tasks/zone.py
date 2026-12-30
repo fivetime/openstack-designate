@@ -511,6 +511,37 @@ class PollForZone(base.Task):
         return None
 
 
+class PollTarget(base.Task):
+    """
+    Ask the backend of a target for the serial of a zone.
+
+    :return: The serial (int), 0 if the target does not have the zone, None if
+    it cannot be told
+    """
+
+    def __init__(self, executor, context, zone, target):
+        super().__init__(executor)
+        self.context = context
+        self.zone = zone
+        self.target = target
+
+    def __call__(self):
+        try:
+            return self.target.backend.get_serial(self.context, self.zone)
+        except Exception as e:
+            LOG.warning(
+                'Failed to get the serial of zone_name=%(zone_name)s '
+                'zone_id=%(zone_id)s from target=%(target)s Error=%(error)s',
+                {
+                    'zone_name': self.zone.name,
+                    'zone_id': self.zone.id,
+                    'target': self.target,
+                    'error': str(e),
+                }
+            )
+        return None
+
+
 class ZonePoller(base.Task):
     """
     Orchestrate polling for a change across the nameservers in a pool
@@ -540,6 +571,16 @@ class ZonePoller(base.Task):
         task = UpdateStatus(self.executor, self.context, self.zone)
         task()
 
+    def _poll_tasks(self):
+        targets = list(self.pool.targets)
+        if targets and all(t.backend.tells_serial is True for t in targets):
+            return [PollTarget(self.executor, self.context, self.zone, target)
+                    for target in targets]
+        tsig_keys = self._resolve_nameserver_tsig_keys()
+        return [PollForZone(self.executor, self.zone, ns,
+                            tsig_key=tsig_keys.get(ns.id))
+                for ns in self.pool.nameservers]
+
     def _do_poll(self):
         """
         Poll nameservers, compute basic success, return detailed query results
@@ -548,19 +589,12 @@ class ZonePoller(base.Task):
 
         :return: a DNSQueryResult object with the results of polling
         """
-        nameservers = self.pool.nameservers
-        tsig_keys = self._resolve_nameserver_tsig_keys()
+        tasks = self._poll_tasks()
 
         retry_interval = self.retry_interval
         query_result = DNSQueryResult(0, 0, 0, 0)
         for retry in range(0, self.max_retries):
-            results = self.executor.run([
-                PollForZone(
-                    self.executor, self.zone, ns,
-                    tsig_key=tsig_keys.get(ns.id)
-                )
-                for ns in nameservers
-            ])
+            results = self.executor.run(tasks)
 
             query_result = parse_query_results(results, self.zone)
 
