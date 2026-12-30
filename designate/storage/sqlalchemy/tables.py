@@ -144,7 +144,13 @@ zones = Table('zones', metadata,
     Column('delayed_notify', Boolean, default=False),
     Column('increment_serial', Boolean, default=False),
 
-    UniqueConstraint('name', 'deleted', 'pool_id', name='unique_zone_name'),
+    # Who shares the name of a zone in a private pool: a project or a router.
+    # Empty for all other zones.
+    Column('scope', String(36), default='', server_default='',
+           nullable=False),
+
+    UniqueConstraint('name', 'deleted', 'pool_id', 'scope',
+                     name='unique_zone_name'),
     ForeignKeyConstraint(['parent_zone_id'],
                          ['zones.id'],
                          ondelete='SET NULL'),

@@ -19,9 +19,11 @@ from unittest import mock
 from alembic import command as alembic_api
 from alembic import config as alembic_config
 from alembic import script as alembic_script
+from oslo_db import exception as db_exc
 from oslo_db.sqlalchemy import enginefacade
 from oslo_db.sqlalchemy import test_fixtures
 from oslo_log import log as logging
+import sqlalchemy as sa
 
 from designate.storage import sqlalchemy
 from designate.storage.sqlalchemy.alembic import legacy_utils
@@ -132,6 +134,25 @@ class DesignateMigrationsWalk(
 
     def _check_f49c4409c8ba(self, connection):
         pass
+
+    def _check_c3d5a81f0e64(self, connection):
+        insert = sa.text(
+            "INSERT INTO zones (id, version, created_at, name, email, ttl, "
+            "refresh, retry, expire, minimum, serial, type, status, action, "
+            "reverse_name, deleted, pool_id, shard, scope) VALUES (:id, 1, "
+            "'2026-01-01', 'corp.internal.', 'a@b.c', 1, 1, 1, 1, 1, 1, "
+            "'PRIMARY', 'ACTIVE', 'NONE', '.lanretni.proc', '0', 'p', 1, "
+            ":scope)")
+        for scope in ('', 'a', 'b'):
+            connection.execute(insert, {'id': 'z' + scope, 'scope': scope})
+        savepoint = connection.begin_nested()
+        self.assertRaises(db_exc.DBDuplicateEntry, connection.execute,
+                          insert, {'id': 'again', 'scope': 'a'})
+        savepoint.rollback()
+        # Zones from before have the same scope, so they stay unique.
+        self.assertEqual("''", str(next(
+            c['default'] for c in sa.inspect(connection).get_columns('zones')
+            if c['name'] == 'scope')))
 
     def test_single_base_revision(self):
         script = alembic_script.ScriptDirectory.from_config(self.config)

@@ -412,15 +412,16 @@ class SQLAlchemyStorage(base.SQLAlchemy):
             LOG.debug('Fetched zone %s', zones)
         return zones
 
-    def create_zone(self, context, zone):
+    def create_zone(self, context, zone, scope=''):
         """
         Create a new Zone.
 
         :param context: RPC Context.
         :param zone: Zone object with the values to be created.
+        :param scope: Names are unique in a pool and scope.
         """
         # Patch in the reverse_name column
-        extra_values = {'reverse_name': zone.name[::-1]}
+        extra_values = {'reverse_name': zone.name[::-1], 'scope': scope}
 
         # Don't handle recordsets for now
         zone = self._create(
