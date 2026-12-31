@@ -377,6 +377,9 @@ class Service(service.RPCService):
         if private and zone.type != constants.ZONE_PRIMARY:
             raise exceptions.BadRequest('A private zone has to be PRIMARY')
 
+        if private:
+            self._check_private_zone_name(zone.name)
+
         router_id = attributes.get(constants.ROUTER_ATTRIBUTE)
         if router_id is None:
             return
@@ -390,6 +393,16 @@ class Service(service.RPCService):
                 router['project_id'] != zone.tenant_id):
             raise exceptions.BadRequest(
                 'The project of the zone has no router %s' % router_id)
+
+    @staticmethod
+    def _check_private_zone_name(name):
+        suffixes = [x.strip('.').lower() + '.' for x in
+                    CONF['service:central'].private_zone_suffixes]
+        if suffixes and not name.lower().endswith(
+                tuple('.' + x for x in suffixes)):
+            raise exceptions.BadRequest(
+                'The name of a private zone has to be below %s' %
+                ' or '.join(suffixes))
 
     def _check_private_zone_conflicts(self, context, zone):
         """

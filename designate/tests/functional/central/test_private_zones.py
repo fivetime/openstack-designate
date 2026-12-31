@@ -206,6 +206,20 @@ class PrivateZonesTest(designate.tests.functional.TestCase):
         self.storage.update_pool(self.admin_context, self.default_pool)
         self.refused(exceptions.BadRequest, self.create, A)
 
+    def test_names_the_backend_serves(self):
+        self.config(private_zone_suffixes=['internal.', 'Corp.Example'],
+                    group='service:central')
+        for name in ('a.internal.', 'a.b.INTERNAL.', 'x.corp.example.'):
+            self.assertEqual(self.private_pool.id,
+                             self.create(A, name=name).pool_id)
+        for name in ('a.example.', 'a.xinternal.',
+                     'internal.example.'):
+            message = self.refused(exceptions.BadRequest, self.create, A,
+                                   name=name)
+            self.assertIn('below internal. or corp.example.', message)
+        # Public zones are not limited.
+        self.create(A, name='a.example.', private=False)
+
     def test_only_primary_zones(self):
         # mdns looks for the zone of a NOTIFY by its name in all pools, so a
         # secondary private zone would get those for somebody else's.

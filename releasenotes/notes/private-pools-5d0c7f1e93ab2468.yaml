@@ -12,6 +12,11 @@ features:
     ones. The option is empty by default. A pool must have no zones when it is
     added to the option or removed from it.
   - |
+    ``[service:central] private_zone_suffixes`` limits the names of zones in
+    private pools to those below the listed ones, which the backend serves.
+    Others are refused when they are created. It is empty by default, and
+    then every name is allowed.
+  - |
     A backend can tell the serial of a zone itself, by setting
     ``tells_serial`` and implementing ``get_serial(context, zone)``. The worker
     then asks the targets of the pool instead of its nameservers.

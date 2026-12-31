@@ -54,6 +54,13 @@ CENTRAL_OPTS = [
              'Zones in them have to be unique in a project, or for one router '
              'of it if they have a router_id attribute, and not overall. The '
              'nameservers of these pools must never answer anybody else.'),
+    cfg.ListOpt(
+        'private_zone_suffixes',
+        default=[],
+        help='Names below which zones in private pools have to be, such as '
+             'internal. for the default of Parallax. A backend that refuses '
+             'other names can only say so after the zone was created, which '
+             'then stays in ERROR. Empty allows every name.'),
 ]
 
 
